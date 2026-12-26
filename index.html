@@ -1,0 +1,901 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>PlateSnap — Road Trip Plate Tracker</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/topojson-client@3/dist/topojson-client.min.js"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    body {
+      font-family: 'Plus Jakarta Sans', sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+    /* Custom subtle scrollbar */
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 9999px; }
+    .state-path {
+      transition: fill 0.3s ease, stroke 0.3s ease;
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col antialiased pb-28">
+  <!-- Header -->
+  <header class="sticky top-0 z-30 bg-slate-900/90 backdrop-blur-md border-b border-slate-800 px-4 py-3 flex items-center justify-between">
+    <div class="flex items-center gap-3">
+      <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-700 flex items-center justify-center text-white font-black text-lg shadow-lg">
+        PS
+      </div>
+      <div>
+        <h1 class="font-extrabold text-base tracking-tight text-white">PLATESNAP</h1>
+        <p class="text-xs text-slate-400">Road Trip Plate Tracker</p>
+      </div>
+    </div>
+    <button id="settings-btn" type="button" class="w-10 h-10 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center border border-slate-700/80 transition" aria-label="Open settings">
+      <i class="fa-solid fa-gear text-base"></i>
+    </button>
+  </header>
+
+  <!-- Main Content -->
+  <main class="flex-1 max-w-xl w-full mx-auto p-4 space-y-4">
+    <!-- Progress Card -->
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-xl">
+      <div class="flex items-center justify-between mb-2">
+        <span class="text-xs font-bold uppercase tracking-wider text-slate-400">States Claimed</span>
+        <span id="progress-percentage" class="text-xs font-bold text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded-full">0%</span>
+      </div>
+      <div class="text-2xl font-black text-white mb-2">
+        <span id="collected-count">0</span> / <span id="total-target-count">51</span>
+      </div>
+      <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden">
+        <div id="progress-bar-fill" class="h-full bg-blue-500 rounded-full transition-all duration-300" style="width: 0%;"></div>
+      </div>
+    </section>
+
+    <!-- US Outline Map (Read-Only: states turn blue only when added via photo upload) -->
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-3 sm:p-4 shadow-xl space-y-2">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-bold uppercase tracking-wider text-slate-400">United States Map</span>
+        <span class="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400">
+          <span class="inline-block w-3 h-3 rounded-sm bg-blue-500 border border-blue-400"></span>
+          Claimed
+        </span>
+      </div>
+      <div id="us-map-container" class="w-full bg-slate-950/60 border border-slate-800/80 rounded-xl overflow-hidden flex items-center justify-center min-h-[220px]">
+        <p id="map-loading-text" class="text-xs text-slate-500 py-10">Loading US map outline...</p>
+      </div>
+      <p class="text-[11px] text-slate-500 text-center">Upload a plate photo below to turn a state blue.</p>
+    </section>
+  </main>
+
+  <!-- Floating Bottom Action Bar -->
+  <div class="fixed bottom-12 inset-x-0 z-40 flex justify-center px-4 pb-[env(safe-area-inset-bottom)] pointer-events-none">
+    <button id="upload-plate-btn" type="button" class="pointer-events-auto bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-bold text-sm px-6 py-3.5 rounded-2xl border border-emerald-500/40 shadow-2xl flex items-center gap-2 transition">
+      <i class="fa-solid fa-image"></i>
+      <span>Upload Plate Photo</span>
+    </button>
+  </div>
+
+  <!-- Hidden File Input -->
+  <input id="plate-file-input" type="file" accept="image/*" class="hidden" />
+
+  <!-- Matched Plate Confirmation Modal -->
+  <div id="match-modal" class="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 hidden" role="dialog" aria-modal="true" aria-labelledby="match-modal-title">
+    <div class="bg-slate-900 border border-slate-800 rounded-t-3xl sm:rounded-3xl w-full max-w-md p-5 pb-12 sm:pb-5 space-y-4 shadow-2xl max-h-[88vh] overflow-y-auto">
+      <div class="flex items-center justify-between gap-3 border-b border-slate-800 pb-3">
+        <div>
+          <h2 id="match-modal-title" class="text-base font-extrabold text-white">Recognized Plate Photo</h2>
+          <p id="match-status-text" class="text-xs text-emerald-400 mt-0.5">Scanning uploaded photo for state name...</p>
+        </div>
+        <button id="close-match-modal" type="button" class="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center" aria-label="Close modal">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <!-- Uploaded Photo Preview -->
+      <div class="space-y-2">
+        <div id="zoom-viewport" class="relative bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden aspect-[16/9] touch-none cursor-grab active:cursor-grabbing select-none">
+          <img id="stock-plate-preview" src="" alt="Uploaded license plate photo" class="w-full h-full object-contain origin-top-left pointer-events-none will-change-transform" />
+          <div class="absolute top-2 left-2 bg-slate-950/75 backdrop-blur-sm text-[10px] font-semibold text-slate-300 px-2 py-1 rounded-full pointer-events-none">
+            Pinch / zoom & drag to frame the plate
+          </div>
+        </div>
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5">
+            <button id="zoom-out-btn" type="button" class="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center justify-center border border-slate-700" aria-label="Zoom out">
+              <i class="fa-solid fa-minus"></i>
+            </button>
+            <button id="zoom-reset-btn" type="button" class="px-2.5 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold border border-slate-700">
+              Reset
+            </button>
+            <button id="zoom-in-btn" type="button" class="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center justify-center border border-slate-700" aria-label="Zoom in">
+              <i class="fa-solid fa-plus"></i>
+            </button>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button id="redact-plate-btn" type="button" class="px-2.5 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold flex items-center gap-1 border border-amber-500/40 transition">
+              <i class="fa-solid fa-eraser"></i>
+              <span>Hide #</span>
+            </button>
+            <button id="scan-crop-btn" type="button" class="px-3 h-8 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1.5 shadow transition">
+              <i class="fa-solid fa-magnifying-glass"></i>
+              <span>Scan Zoomed Area</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- State Selector -->
+      <div class="space-y-1.5">
+        <label for="match-state-select" class="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
+          Select State
+        </label>
+        <select id="match-state-select" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-3 text-sm font-semibold text-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
+        </select>
+      </div>
+
+      <!-- Location Found (City, State) -->
+      <div class="space-y-1.5">
+        <label for="found-location-input" class="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
+          Found In (City, State)
+        </label>
+        <div class="relative flex items-center">
+          <i class="fa-solid fa-location-dot text-emerald-400 text-xs absolute left-3 pointer-events-none"></i>
+          <input id="found-location-input" type="text" placeholder="e.g. Germantown, TN" class="w-full bg-slate-950 border border-slate-700 rounded-xl pl-8 pr-3 py-2.5 text-sm font-medium text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+        </div>
+      </div>
+
+      <!-- Modal Actions -->
+      <div class="flex items-center gap-2 pt-2">
+        <button id="discard-match-btn" type="button" class="px-4 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-sm transition">
+          Discard
+        </button>
+        <button id="save-match-btn" type="button" class="flex-1 px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm shadow-lg transition">
+          Save State Plate
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settings-modal" class="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4 hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-sm p-5 space-y-5 shadow-2xl">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div class="flex items-center gap-2.5">
+          <i class="fa-solid fa-gear text-emerald-400"></i>
+          <h2 id="settings-modal-title" class="text-base font-extrabold text-white">Settings</h2>
+        </div>
+        <button id="close-settings-modal" type="button" class="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center" aria-label="Close settings">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <!-- Auto-hide plate data toggle slider -->
+      <div class="flex items-center justify-between gap-4 py-1">
+        <div>
+          <p class="text-sm font-bold text-white">Auto-hide plate numbers</p>
+          <p class="text-xs text-slate-400 mt-0.5">Automatically erase or blur license plate ID numbers when you upload a photo.</p>
+        </div>
+        <label class="relative inline-flex items-center cursor-pointer shrink-0">
+          <input id="auto-hide-toggle" type="checkbox" class="sr-only peer" />
+          <div class="w-11 h-6 bg-slate-700 rounded-full peer peer-checked:bg-emerald-500 peer-focus:ring-2 peer-focus:ring-emerald-400/50 transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-transform peer-checked:after:translate-x-5"></div>
+        </label>
+      </div>
+
+      <!-- Optional Gemini API Key for AI recognition & editing on static hosts -->
+      <div class="space-y-1.5 pt-2 border-t border-slate-800">
+        <label for="gemini-api-key-input" class="block text-xs font-bold uppercase tracking-wider text-slate-400">
+          Gemini API Key (Optional)
+        </label>
+        <input id="gemini-api-key-input" type="password" placeholder="Paste key for AI plate editing" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+        <p class="text-[11px] text-slate-500">Stored only on your device. Without a key, Hide # uses local blur.</p>
+      </div>
+
+      <button id="done-settings-btn" type="button" class="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-sm transition">
+        Done
+      </button>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="fixed top-20 left-1/2 -translate-x-1/2 z-50 bg-slate-800 border border-slate-700 text-white text-xs font-semibold px-4 py-2.5 rounded-full shadow-xl opacity-0 pointer-events-none transition-opacity duration-200"></div>
+
+  <script>
+    const STORAGE_KEY = 'platesnap_claimed_states_v2';
+    const SETTINGS_KEY = 'platesnap_settings_v1';
+
+    let appSettings = { autoHidePlate: false, geminiApiKey: '' };
+    try {
+      const savedSettings = localStorage.getItem(SETTINGS_KEY);
+      if (savedSettings) appSettings = { ...appSettings, ...JSON.parse(savedSettings) };
+    } catch (e) {
+      appSettings = { autoHidePlate: false, geminiApiKey: '' };
+    }
+
+    const STATES = [
+      { code: 'AL', name: 'Alabama' }, { code: 'AK', name: 'Alaska' }, { code: 'AZ', name: 'Arizona' },
+      { code: 'AR', name: 'Arkansas' }, { code: 'CA', name: 'California' }, { code: 'CO', name: 'Colorado' },
+      { code: 'CT', name: 'Connecticut' }, { code: 'DE', name: 'Delaware' }, { code: 'DC', name: 'District of Columbia' },
+      { code: 'FL', name: 'Florida' }, { code: 'GA', name: 'Georgia' }, { code: 'HI', name: 'Hawaii' },
+      { code: 'ID', name: 'Idaho' }, { code: 'IL', name: 'Illinois' }, { code: 'IN', name: 'Indiana' },
+      { code: 'IA', name: 'Iowa' }, { code: 'KS', name: 'Kansas' }, { code: 'KY', name: 'Kentucky' },
+      { code: 'LA', name: 'Louisiana' }, { code: 'ME', name: 'Maine' }, { code: 'MD', name: 'Maryland' },
+      { code: 'MA', name: 'Massachusetts' }, { code: 'MI', name: 'Michigan' }, { code: 'MN', name: 'Minnesota' },
+      { code: 'MS', name: 'Mississippi' }, { code: 'MO', name: 'Missouri' }, { code: 'MT', name: 'Montana' },
+      { code: 'NE', name: 'Nebraska' }, { code: 'NV', name: 'Nevada' }, { code: 'NH', name: 'New Hampshire' },
+      { code: 'NJ', name: 'New Jersey' }, { code: 'NM', name: 'New Mexico' }, { code: 'NY', name: 'New York' },
+      { code: 'NC', name: 'North Carolina' }, { code: 'ND', name: 'North Dakota' }, { code: 'OH', name: 'Ohio' },
+      { code: 'OK', name: 'Oklahoma' }, { code: 'OR', name: 'Oregon' }, { code: 'PA', name: 'Pennsylvania' },
+      { code: 'RI', name: 'Rhode Island' }, { code: 'SC', name: 'South Carolina' }, { code: 'SD', name: 'South Dakota' },
+      { code: 'TN', name: 'Tennessee' }, { code: 'TX', name: 'Texas' }, { code: 'UT', name: 'Utah' },
+      { code: 'VT', name: 'Vermont' }, { code: 'VA', name: 'Virginia' }, { code: 'WA', name: 'Washington' },
+      { code: 'WV', name: 'West Virginia' }, { code: 'WI', name: 'Wisconsin' }, { code: 'WY', name: 'Wyoming' }
+    ];
+
+    let claimedStates = {};
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) claimedStates = JSON.parse(saved) || {};
+    } catch (e) {
+      claimedStates = {};
+    }
+
+    // DOM Elements
+    const usMapContainerEl = document.getElementById('us-map-container');
+    const collectedCountEl = document.getElementById('collected-count');
+    const totalTargetCountEl = document.getElementById('total-target-count');
+    const progressPctEl = document.getElementById('progress-percentage');
+    const progressBarFillEl = document.getElementById('progress-bar-fill');
+
+    const uploadPlateBtn = document.getElementById('upload-plate-btn');
+    const fileInput = document.getElementById('plate-file-input');
+
+    const matchModal = document.getElementById('match-modal');
+    const matchStatusText = document.getElementById('match-status-text');
+    const zoomViewport = document.getElementById('zoom-viewport');
+    const stockPlatePreviewImg = document.getElementById('stock-plate-preview');
+    const zoomInBtn = document.getElementById('zoom-in-btn');
+    const zoomOutBtn = document.getElementById('zoom-out-btn');
+    const zoomResetBtn = document.getElementById('zoom-reset-btn');
+    const redactPlateBtn = document.getElementById('redact-plate-btn');
+    const scanCropBtn = document.getElementById('scan-crop-btn');
+    const matchStateSelect = document.getElementById('match-state-select');
+    const foundLocationInput = document.getElementById('found-location-input');
+    const closeMatchModalBtn = document.getElementById('close-match-modal');
+    const discardMatchBtn = document.getElementById('discard-match-btn');
+    const saveMatchBtn = document.getElementById('save-match-btn');
+
+    const settingsBtn = document.getElementById('settings-btn');
+    const settingsModal = document.getElementById('settings-modal');
+    const closeSettingsModalBtn = document.getElementById('close-settings-modal');
+    const doneSettingsBtn = document.getElementById('done-settings-btn');
+    const autoHideToggle = document.getElementById('auto-hide-toggle');
+    const geminiApiKeyInput = document.getElementById('gemini-api-key-input');
+
+    const toastEl = document.getElementById('toast');
+
+    // Sync settings UI with saved preferences
+    autoHideToggle.checked = Boolean(appSettings.autoHidePlate);
+    geminiApiKeyInput.value = appSettings.geminiApiKey || '';
+
+    function openSettingsModal() {
+      autoHideToggle.checked = Boolean(appSettings.autoHidePlate);
+      geminiApiKeyInput.value = appSettings.geminiApiKey || '';
+      settingsModal.classList.remove('hidden');
+    }
+
+    function closeSettingsModal() {
+      settingsModal.classList.add('hidden');
+    }
+
+    settingsBtn.addEventListener('click', openSettingsModal);
+    closeSettingsModalBtn.addEventListener('click', closeSettingsModal);
+    doneSettingsBtn.addEventListener('click', () => {
+      appSettings.geminiApiKey = geminiApiKeyInput.value.trim();
+      try {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(appSettings));
+      } catch (e) {
+        // Ignore storage errors
+      }
+      closeSettingsModal();
+    });
+    settingsModal.addEventListener('click', (e) => {
+      if (e.target === settingsModal) closeSettingsModal();
+    });
+
+    autoHideToggle.addEventListener('change', () => {
+      appSettings.autoHidePlate = autoHideToggle.checked;
+      try {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(appSettings));
+      } catch (e) {
+        // Ignore storage errors
+      }
+      showToast(appSettings.autoHidePlate
+        ? 'Auto-hide plate numbers enabled'
+        : 'Auto-hide plate numbers disabled');
+    });
+
+    let toastTimer = null;
+    function showToast(message) {
+      toastEl.textContent = message;
+      toastEl.classList.remove('opacity-0');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        toastEl.classList.add('opacity-0');
+      }, 2400);
+    }
+
+    function saveState() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(claimedStates));
+      } catch (e) {
+        // Ignore storage quota errors
+      }
+    }
+
+    // Helper to read location string from either legacy boolean or object entry
+    function getClaimedLocation(code) {
+      const entry = claimedStates[code];
+      if (!entry) return '';
+      if (typeof entry === 'object' && entry.location) return entry.location;
+      return '';
+    }
+
+    // Auto-fill current City, State via browser geolocation + Nominatim reverse geocoding
+    function autofillCurrentLocation() {
+      if (!navigator.geolocation) return;
+      navigator.geolocation.getCurrentPosition(async (pos) => {
+        if (foundLocationInput.value.trim()) return;
+        try {
+          const { latitude, longitude } = pos.coords;
+          const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${latitude}&lon=${longitude}`);
+          if (!res.ok) return;
+          const data = await res.json();
+          const addr = data?.address || {};
+          const city = addr.city || addr.town || addr.village || addr.county || '';
+          const stateName = addr.state || '';
+          const matchedState = STATES.find((s) => s.name.toLowerCase() === stateName.toLowerCase());
+          const stateLabel = matchedState ? matchedState.code : stateName;
+          if (city && stateLabel && !foundLocationInput.value.trim()) {
+            foundLocationInput.value = `${city}, ${stateLabel}`;
+          }
+        } catch (err) {
+          // Silently leave input editable
+        }
+      }, () => {
+        // Permission denied or unavailable; user can type manually
+      }, { timeout: 5000 });
+    }
+
+    // FIPS numeric ID -> State postal code mapping for us-atlas states-10m.json
+    const FIPS_TO_CODE = {
+      '01': 'AL', '02': 'AK', '04': 'AZ', '05': 'AR', '06': 'CA', '08': 'CO', '09': 'CT',
+      '10': 'DE', '11': 'DC', '12': 'FL', '13': 'GA', '15': 'HI', '16': 'ID', '17': 'IL',
+      '18': 'IN', '19': 'IA', '20': 'KS', '21': 'KY', '22': 'LA', '23': 'ME', '24': 'MD',
+      '25': 'MA', '26': 'MI', '27': 'MN', '28': 'MS', '29': 'MO', '30': 'MT', '31': 'NE',
+      '32': 'NV', '33': 'NH', '34': 'NJ', '35': 'NM', '36': 'NY', '37': 'NC', '38': 'ND',
+      '39': 'OH', '40': 'OK', '41': 'OR', '42': 'PA', '44': 'RI', '45': 'SC', '46': 'SD',
+      '47': 'TN', '48': 'TX', '49': 'UT', '50': 'VT', '51': 'VA', '53': 'WA', '54': 'WV',
+      '55': 'WI', '56': 'WY'
+    };
+
+    let mapSvgSelection = null;
+
+    async function loadUsMap() {
+      if (!window.d3 || !window.topojson) {
+        usMapContainerEl.innerHTML = '<p class="text-xs text-rose-400 py-8 px-4 text-center">Unable to load map libraries. Check your connection.</p>';
+        return;
+      }
+      try {
+        const res = await fetch('https://cdn.jsdelivr.net/npm/us-atlas@3/states-10m.json');
+        if (!res.ok) throw new Error('Failed to fetch map topology');
+        const us = await res.json();
+
+        const width = 975;
+        const height = 610;
+        const statesGeo = topojson.feature(us, us.objects.states);
+        const projection = d3.geoAlbersUsa().fitSize([width - 20, height - 20], statesGeo);
+        const path = d3.geoPath().projection(projection);
+
+        usMapContainerEl.innerHTML = '';
+        mapSvgSelection = d3.select(usMapContainerEl)
+          .append('svg')
+          .attr('viewBox', `0 0 ${width} ${height}`)
+          .attr('class', 'w-full h-auto block select-none')
+          .attr('role', 'img')
+          .attr('aria-label', 'United States license plate progress map');
+
+        const g = mapSvgSelection.append('g').attr('transform', 'translate(10,10)');
+
+        g.selectAll('path')
+          .data(statesGeo.features)
+          .join('path')
+          .attr('class', 'state-path')
+          .attr('data-state-code', (d) => FIPS_TO_CODE[String(d.id).padStart(2, '0')] || '')
+          .attr('d', path)
+          .attr('stroke', '#334155')
+          .attr('stroke-width', 1.2)
+          .attr('stroke-linejoin', 'round')
+          .attr('fill', '#0f172a')
+          .append('title')
+          .text((d) => {
+            const code = FIPS_TO_CODE[String(d.id).padStart(2, '0')] || '';
+            const st = STATES.find((item) => item.code === code);
+            const loc = getClaimedLocation(code);
+            const baseName = st ? st.name : (d.properties?.name || '');
+            return loc ? `${baseName} — Found in ${loc}` : baseName;
+          });
+
+        updateMapColors();
+      } catch (err) {
+        usMapContainerEl.innerHTML = '<p class="text-xs text-rose-400 py-8 px-4 text-center">Could not load US map outline.</p>';
+      }
+    }
+
+    function updateMapColors() {
+      if (!mapSvgSelection) return;
+      mapSvgSelection.selectAll('path.state-path')
+        .attr('fill', function () {
+          const code = this.getAttribute('data-state-code');
+          return code && claimedStates[code] ? '#3b82f6' : '#0f172a';
+        })
+        .attr('stroke', function () {
+          const code = this.getAttribute('data-state-code');
+          return code && claimedStates[code] ? '#93c5fd' : '#334155';
+        })
+        .select('title')
+        .text(function () {
+          const code = this.parentNode.getAttribute('data-state-code');
+          const st = STATES.find((item) => item.code === code);
+          const loc = getClaimedLocation(code);
+          const baseName = st ? st.name : code;
+          return loc ? `${baseName} — Found in ${loc}` : baseName;
+        });
+    }
+
+    function renderChecklist() {
+      const total = STATES.length;
+      const claimedCount = STATES.filter((st) => Boolean(claimedStates[st.code])).length;
+      const pct = total > 0 ? Math.round((claimedCount / total) * 100) : 0;
+
+      collectedCountEl.textContent = String(claimedCount);
+      totalTargetCountEl.textContent = String(total);
+      progressPctEl.textContent = `${pct}%`;
+      progressBarFillEl.style.width = `${pct}%`;
+
+      updateMapColors();
+    }
+
+    function openFilePicker() {
+      fileInput.value = '';
+      fileInput.click();
+    }
+
+    uploadPlateBtn.addEventListener('click', openFilePicker);
+
+    function closeMatchModal() {
+      matchModal.classList.add('hidden');
+    }
+
+    // Populate state dropdown with neutral default option
+    matchStateSelect.innerHTML =
+      `<option value="">-- Select State --</option>` +
+      STATES.map((st) => `<option value="${st.code}">${st.name} (${st.code})</option>`).join('');
+
+    function detectStateFromText(text) {
+      if (!text) return null;
+      const upper = text.toUpperCase();
+      for (const st of STATES) {
+        if (upper.includes(st.name.toUpperCase())) {
+          return st;
+        }
+      }
+      return null;
+    }
+
+    // Pinch-to-zoom and drag-to-pan state
+    let zoomScale = 1;
+    let panX = 0;
+    let panY = 0;
+    let isDragging = false;
+    let dragStartX = 0;
+    let dragStartY = 0;
+    let pinchStartDist = 0;
+    let pinchStartScale = 1;
+    let isScanning = false;
+    let isRedacting = false;
+
+    function clampPan() {
+      const vw = zoomViewport.clientWidth || 1;
+      const vh = zoomViewport.clientHeight || 1;
+      const minX = vw - vw * zoomScale;
+      const minY = vh - vh * zoomScale;
+      panX = Math.min(0, Math.max(minX, panX));
+      panY = Math.min(0, Math.max(minY, panY));
+    }
+
+    function applyZoomTransform() {
+      clampPan();
+      stockPlatePreviewImg.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${zoomScale})`;
+    }
+
+    function resetZoom() {
+      zoomScale = 1;
+      panX = 0;
+      panY = 0;
+      applyZoomTransform();
+    }
+
+    function zoomBy(factor) {
+      const vw = zoomViewport.clientWidth || 1;
+      const vh = zoomViewport.clientHeight || 1;
+      const cx = vw / 2;
+      const cy = vh / 2;
+      const nextScale = Math.min(6, Math.max(1, zoomScale * factor));
+      const ratio = nextScale / zoomScale;
+      panX = cx - (cx - panX) * ratio;
+      panY = cy - (cy - panY) * ratio;
+      zoomScale = nextScale;
+      applyZoomTransform();
+    }
+
+    zoomInBtn.addEventListener('click', () => zoomBy(1.35));
+    zoomOutBtn.addEventListener('click', () => zoomBy(1 / 1.35));
+    zoomResetBtn.addEventListener('click', resetZoom);
+
+    function getTouchDistance(t1, t2) {
+      const dx = t1.clientX - t2.clientX;
+      const dy = t1.clientY - t2.clientY;
+      return Math.hypot(dx, dy);
+    }
+
+    zoomViewport.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 1) {
+        isDragging = true;
+        dragStartX = e.touches[0].clientX - panX;
+        dragStartY = e.touches[0].clientY - panY;
+      } else if (e.touches.length === 2) {
+        isDragging = false;
+        pinchStartDist = getTouchDistance(e.touches[0], e.touches[1]);
+        pinchStartScale = zoomScale;
+      }
+    }, { passive: false });
+
+    zoomViewport.addEventListener('touchmove', (e) => {
+      e.preventDefault();
+      if (e.touches.length === 1 && isDragging) {
+        panX = e.touches[0].clientX - dragStartX;
+        panY = e.touches[0].clientY - dragStartY;
+        applyZoomTransform();
+      } else if (e.touches.length === 2 && pinchStartDist > 0) {
+        const dist = getTouchDistance(e.touches[0], e.touches[1]);
+        const nextScale = Math.min(6, Math.max(1, pinchStartScale * (dist / pinchStartDist)));
+        const rect = zoomViewport.getBoundingClientRect();
+        const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left;
+        const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2 - rect.top;
+        const ratio = nextScale / zoomScale;
+        panX = midX - (midX - panX) * ratio;
+        panY = midY - (midY - panY) * ratio;
+        zoomScale = nextScale;
+        applyZoomTransform();
+      }
+    }, { passive: false });
+
+    zoomViewport.addEventListener('touchend', () => {
+      isDragging = false;
+      pinchStartDist = 0;
+    });
+
+    // Mouse drag + wheel zoom support
+    zoomViewport.addEventListener('mousedown', (e) => {
+      isDragging = true;
+      dragStartX = e.clientX - panX;
+      dragStartY = e.clientY - panY;
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!isDragging) return;
+      panX = e.clientX - dragStartX;
+      panY = e.clientY - dragStartY;
+      applyZoomTransform();
+    });
+    window.addEventListener('mouseup', () => {
+      isDragging = false;
+    });
+    zoomViewport.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      zoomBy(e.deltaY < 0 ? 1.15 : 1 / 1.15);
+    }, { passive: false });
+
+    // Capture the visible zoomed/panned region into a high-res canvas for OCR
+    function captureZoomedCanvas() {
+      const vw = zoomViewport.clientWidth || 320;
+      const vh = zoomViewport.clientHeight || 180;
+      const natW = stockPlatePreviewImg.naturalWidth || vw;
+      const natH = stockPlatePreviewImg.naturalHeight || vh;
+
+      const scaleFit = Math.min(vw / natW, vh / natH);
+      const drawW = natW * scaleFit;
+      const drawH = natH * scaleFit;
+      const offsetX = (vw - drawW) / 2;
+      const offsetY = (vh - drawH) / 2;
+
+      const outScale = 2.5;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(vw * outScale);
+      canvas.height = Math.round(vh * outScale);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.save();
+      ctx.scale(outScale, outScale);
+      ctx.translate(panX, panY);
+      ctx.scale(zoomScale, zoomScale);
+      ctx.drawImage(stockPlatePreviewImg, offsetX, offsetY, drawW, drawH);
+      ctx.restore();
+      return canvas;
+    }
+
+    async function runOcrOnCurrentView() {
+      if (isScanning) return;
+      isScanning = true;
+      scanCropBtn.disabled = true;
+      scanCropBtn.classList.add('opacity-60');
+      matchStatusText.textContent = zoomScale > 1
+        ? 'Asking Gemini to identify the zoomed plate...'
+        : 'Asking Gemini to identify the plate...';
+
+      let detected = null;
+
+      // 1. Primary: Gemini Vision (gemini-3-flash-preview) recognizes state by design, colors, & text
+      const apiKey = (appSettings.geminiApiKey || '').trim();
+      if (apiKey) {
+        try {
+          const canvas = captureZoomedCanvas();
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+          const base64ImageData = dataUrl.split(',')[1];
+          const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+          const payload = {
+            contents: [{
+              role: 'user',
+              parts: [
+                {
+                  text: 'Identify the U.S. state (or District of Columbia) of the license plate in this image. Look at the plate design, colors, graphics, font, slogan, and state name. Reply with ONLY the 2-letter postal code (e.g. TX, NC, CA, OK, DC). If you truly cannot tell, reply UNKNOWN.'
+                },
+                {
+                  inlineData: {
+                    mimeType: 'image/jpeg',
+                    data: base64ImageData
+                  }
+                }
+              ]
+            }]
+          };
+
+          const response = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+
+          if (response.ok) {
+            const result = await response.json();
+            const rawText = (result?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim().toUpperCase();
+            const codeMatch = rawText.match(/\b([A-Z]{2})\b/);
+            if (codeMatch && rawText !== 'UNKNOWN') {
+              detected = STATES.find((st) => st.code === codeMatch[1]) || null;
+            }
+            if (!detected) {
+              detected = detectStateFromText(rawText);
+            }
+          }
+        } catch (err) {
+          // Silently fall back to local OCR below
+        }
+      }
+
+      // 2. Fallback: Local Tesseract OCR if Gemini wasn't reachable or returned UNKNOWN
+      if (!detected && window.Tesseract) {
+        try {
+          matchStatusText.textContent = 'Scanning with local OCR...';
+          const canvas = captureZoomedCanvas();
+          const { data: { text } } = await Tesseract.recognize(canvas, 'eng');
+          detected = detectStateFromText(text);
+        } catch (err) {
+          // Leave detected as null; the user can select a state manually below
+        }
+      }
+
+      if (detected) {
+        matchStateSelect.value = detected.code;
+        matchStatusText.textContent = `Found ${detected.name} (${detected.code}) • Review and save below`;
+      } else {
+        matchStatusText.textContent = 'Couldn’t identify the state automatically • Please select a state below';
+      }
+
+      isScanning = false;
+      scanCropBtn.disabled = false;
+      scanCropBtn.classList.remove('opacity-60');
+    }
+
+    // Local fallback: softly blur/redact the center region of the zoomed plate image
+    function applyLocalPlateBlur(sourceCanvas) {
+      const w = sourceCanvas.width;
+      const h = sourceCanvas.height;
+      const out = document.createElement('canvas');
+      out.width = w;
+      out.height = h;
+      const ctx = out.getContext('2d');
+      ctx.drawImage(sourceCanvas, 0, 0);
+
+      // Cover the center band where license plate characters typically appear
+      const bx = Math.round(w * 0.14);
+      const by = Math.round(h * 0.34);
+      const bw = Math.round(w * 0.72);
+      const bh = Math.round(h * 0.36);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 14);
+      ctx.clip();
+      ctx.filter = 'blur(18px)';
+      ctx.drawImage(sourceCanvas, 0, 0);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.restore();
+
+      return out.toDataURL('image/jpeg', 0.9);
+    }
+
+    // Use Gemini 3.1 Flash Image to erase the license plate's alphanumeric ID numbers for privacy
+    async function redactPlateNumbers() {
+      if (isRedacting || !stockPlatePreviewImg.src) return;
+      isRedacting = true;
+      redactPlateBtn.disabled = true;
+      redactPlateBtn.classList.add('opacity-60');
+      matchStatusText.textContent = 'Hiding plate numbers...';
+
+      const canvas = captureZoomedCanvas();
+      const apiKey = (appSettings.geminiApiKey || '').trim();
+
+      if (apiKey) {
+        try {
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+          const base64ImageData = dataUrl.split(',')[1];
+          const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent?key=${apiKey}`;
+
+          const payload = {
+            contents: [{
+              role: 'user',
+              parts: [
+                {
+                  text: 'Edit this license plate photo to completely remove/erase the main alphanumeric license plate identification numbers and letters from the center of the plate. Fill the erased area smoothly to match the plate background color and graphics. Keep the state name, state motto/slogan, border, and rest of the image completely unchanged.'
+                },
+                {
+                  inlineData: {
+                    mimeType: 'image/jpeg',
+                    data: base64ImageData
+                  }
+                }
+              ]
+            }],
+            generationConfig: {
+              responseModalities: ['TEXT', 'IMAGE']
+            }
+          };
+
+          const response = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+
+          if (!response.ok) throw new Error('Image edit request failed');
+          const result = await response.json();
+          const part = result?.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
+
+          if (part && part.inlineData?.data) {
+            const mime = part.inlineData.mimeType || 'image/png';
+            stockPlatePreviewImg.src = `data:${mime};base64,${part.inlineData.data}`;
+            resetZoom();
+            matchStatusText.textContent = 'Plate numbers removed • Review and save below';
+            showToast('Plate numbers erased');
+            isRedacting = false;
+            redactPlateBtn.disabled = false;
+            redactPlateBtn.classList.remove('opacity-60');
+            return;
+          }
+        } catch (err) {
+          // Fall through to local privacy blur below
+        }
+      }
+
+      // Fallback: apply local privacy blur so Hide # always works
+      try {
+        stockPlatePreviewImg.src = applyLocalPlateBlur(canvas);
+        resetZoom();
+        matchStatusText.textContent = 'Plate numbers blurred locally • Add a Gemini API key in Settings for AI erasing';
+        showToast('Plate numbers blurred');
+      } catch (err) {
+        matchStatusText.textContent = 'Unable to blur plate right now';
+      } finally {
+        isRedacting = false;
+        redactPlateBtn.disabled = false;
+        redactPlateBtn.classList.remove('opacity-60');
+      }
+    }
+
+    redactPlateBtn.addEventListener('click', redactPlateNumbers);
+
+    fileInput.addEventListener('change', (event) => {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = reader.result;
+        resetZoom();
+        stockPlatePreviewImg.src = dataUrl;
+        matchStateSelect.value = '';
+        foundLocationInput.value = '';
+        matchModal.classList.remove('hidden');
+        autofillCurrentLocation();
+        runOcrOnCurrentView().then(() => {
+          if (appSettings.autoHidePlate) {
+            redactPlateNumbers();
+          }
+        });
+      };
+      reader.readAsDataURL(file);
+    });
+
+    matchStateSelect.addEventListener('change', () => {
+      const code = matchStateSelect.value;
+      if (!code) {
+        matchStatusText.textContent = 'Please select a state below';
+        return;
+      }
+      const st = STATES.find((item) => item.code === code);
+      if (st) {
+        matchStatusText.textContent = `Selected ${st.name} (${st.code}) • Showing your uploaded photo`;
+      }
+    });
+
+    closeMatchModalBtn.addEventListener('click', closeMatchModal);
+    discardMatchBtn.addEventListener('click', () => {
+      closeMatchModal();
+      showToast('Discarded plate match');
+    });
+
+    saveMatchBtn.addEventListener('click', () => {
+      const code = matchStateSelect.value;
+      if (!code) {
+        showToast('Please select a state first');
+        return;
+      }
+      const locationFound = foundLocationInput.value.trim();
+      claimedStates[code] = {
+        claimed: true,
+        location: locationFound
+      };
+      saveState();
+      renderChecklist();
+      closeMatchModal();
+      const st = STATES.find((item) => item.code === code);
+      showToast(locationFound
+        ? `Claimed ${st ? st.name : code} in ${locationFound}!`
+        : `Claimed ${st ? st.name : code}!`);
+    });
+
+    // Initial render
+    renderChecklist();
+    loadUsMap();
+  </script>
+</body>
+</html>
